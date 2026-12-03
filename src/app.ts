@@ -1,20 +1,22 @@
-import express, { type Express } from 'express';
+import express from 'express';
+import { config } from './config/index.ts';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.ts';
 import { createRouter } from './routes/index.ts';
 
-export const JSON_BODY_LIMIT = '64kb';
+const app = express();
 
-/** Builds the Express app without starting it, so tests can run it on a random port. */
-export function createApp(): Express {
-  const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '64kb' }));
 
-  app.disable('x-powered-by');
-  app.use(express.json({ limit: JSON_BODY_LIMIT }));
+app.use(createRouter());
 
-  app.use(createRouter());
+app.use(notFoundHandler);
+app.use(errorHandler);
 
-  app.use(notFoundHandler);
-  app.use(errorHandler);
-
-  return app;
-}
+app.listen(config.port, (error?: Error) => {
+  if (error) {
+    console.error(`Could not start the server on port ${config.port}:`, error.message);
+    process.exit(1);
+  }
+  console.log(`Server listening on http://localhost:${config.port} (${config.nodeEnv})`);
+});

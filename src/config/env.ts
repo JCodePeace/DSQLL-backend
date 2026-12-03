@@ -8,11 +8,9 @@ export const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(0).max(65535).default(3000),
 
-  // ---- Supabase (all application data) ----
-  SUPABASE_URL: z.url({ protocol: /^https?$/ }),
-  SUPABASE_SECRET_KEY: z.string().min(1),
-  // Only used by `npm run db:check` to confirm that RLS blocks the public key.
-  SUPABASE_PUBLISHABLE_KEY: z.string().min(1).optional(),
+  // ---- Database (Supabase Postgres: all application data) ----
+  DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/, error: 'must be a postgres:// URL' }),
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -21,7 +19,7 @@ export interface Config {
   nodeEnv: Env['NODE_ENV'];
   isProduction: boolean;
   port: number;
-  supabase: { url: string; secretKey: string; publishableKey?: string };
+  database: { url: string; poolMax: number };
 }
 
 export class EnvValidationError extends Error {
@@ -53,10 +51,6 @@ export function parseEnv(source: Record<string, string | undefined>): Config {
     nodeEnv: env.NODE_ENV,
     isProduction: env.NODE_ENV === 'production',
     port: env.PORT,
-    supabase: {
-      url: env.SUPABASE_URL,
-      secretKey: env.SUPABASE_SECRET_KEY,
-      ...(env.SUPABASE_PUBLISHABLE_KEY ? { publishableKey: env.SUPABASE_PUBLISHABLE_KEY } : {}),
-    },
+    database: { url: env.DATABASE_URL, poolMax: env.DATABASE_POOL_MAX },
   };
 }

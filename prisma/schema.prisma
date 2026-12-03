@@ -1,0 +1,158 @@
+// Application database (Supabase Postgres). PGlite is only used for the task sandboxes.
+// After changing this file: `npx prisma migrate dev --name <change>` (creates and applies a
+// migration, regenerates the client).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------- Content ----------
+
+model Topic {
+  id       Int    @id @default(autoincrement())
+  title    String @unique
+  theoryMd String @default("") @map("theory_md")
+  position Int    @default(0)
+
+  tasks Task[]
+
+  @@map("topics")
+}
+
+model Dataset {
+  id                Int    @id @default(autoincrement())
+  name              String @unique
+  /// CREATE TABLE + INSERT statements, run into each sandbox.
+  setupSql          String @map("setup_sql")
+  /// Shown to the student.
+  schemaDescription String @default("") @map("schema_description")
+
+  tasks Task[]
+
+  @@map("datasets")
+}
+
+model Task {
+  id            Int      @id @default(autoincrement())
+  topicId       Int      @map("topic_id")
+  datasetId     Int      @map("dataset_id")
+  title         String
+  /// Business case and the expected column names.
+  description   String
+  requiresOrder Boolean  @default(false) @map("requires_order")
+  position      Int      @default(0)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  topic       Topic            @relation(fields: [topicId], references: [id])
+  dataset     Dataset          @relation(fields: [datasetId], references: [id])
+  reference   TaskReference?
+  submissions Submission[]
+  completions TaskCompletion[]
+  feedback    Feedback[]
+  hints       Hint[]
+
+  @@unique([topicId, title])
+  @@map("tasks")
+}
+
+/// Kept apart from `tasks` so that reading a task can never return the solution.
+model TaskReference {
+  taskId         Int    @id @map("task_id")
+  referenceQuery String @map("reference_query")
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@map("task_references")
+}
+
+// ---------- Submissions and progress ----------
+
+enum SubmissionStatus {
+  error
+  match
+  mismatch
+
+  @@map("submission_status")
+}
+
+model Submission {
+  id              Int              @id @default(autoincrement())
+  taskId          Int              @map("task_id")
+  studentId       String           @map("student_id")
+  /// As submitted, comments included.
+  query           String
+  status          SubmissionStatus
+  /// Truncated PostgreSQL error message.
+  error           String?
+  /// { columns, rows, rowCount, truncated }
+  result          Json?
+  referenceResult Json             @map("reference_result")
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz
+
+  task     Task       @relation(fields: [taskId], references: [id])
+  feedback Feedback[]
+  hints    Hint[]
+
+  @@index([taskId, studentId, createdAt(sort: Desc)])
+  @@map("submissions")
+}
+
+model TaskCompletion {
+  taskId      Int      @map("task_id")
+  studentId   String   @map("student_id")
+  completedAt DateTime @default(now()) @map("completed_at") @db.Timestamptz
+
+  task Task @relation(fields: [taskId], references: [id])
+
+  @@id([taskId, studentId])
+  @@map("task_completions")
+}
+
+// ---------- LLM responses ----------
+
+model Feedback {
+  id           Int      @id @default(autoincrement())
+  taskId       Int      @map("task_id")
+  studentId    String   @map("student_id")
+  submissionId Int      @map("submission_id")
+  content      String
+  blocked      Boolean  @default(false)
+  provider     String
+  model        String
+  inputTokens  Int?     @map("input_tokens")
+  outputTokens Int?     @map("output_tokens")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  task       Task       @relation(fields: [taskId], references: [id])
+  submission Submission @relation(fields: [submissionId], references: [id])
+
+  @@index([taskId, studentId, createdAt])
+  @@map("feedback")
+}
+
+model Hint {
+  id           Int      @id @default(autoincrement())
+  taskId       Int      @map("task_id")
+  studentId    String   @map("student_id")
+  /// Null when the hint was asked before any submission.
+  submissionId Int?     @map("submission_id")
+  level        Int
+  content      String
+  blocked      Boolean  @default(false)
+  provider     String
+  model        String
+  inputTokens  Int?     @map("input_tokens")
+  outputTokens Int?     @map("output_tokens")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  task       Task        @relation(fields: [taskId], references: [id])
+  submission Submission? @relation(fields: [submissionId], references: [id])
+
+  @@index([taskId, studentId, createdAt])
+  @@map("hints")
+}

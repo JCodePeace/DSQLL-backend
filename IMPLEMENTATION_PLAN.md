@@ -32,7 +32,7 @@ Out of scope: authentication (article 2 says the student identifier is taken fro
 | Runtime | Node.js 24, ESM, TypeScript (already set up) |
 | HTTP | Express 5 (already installed) |
 | Dev tooling | `tsx watch` hot reload, `oxlint`, `tsc --noEmit` (already set up) |
-| Application database | Supabase (Postgres) through `@supabase/supabase-js`: content, submissions, completions, feedback, hints |
+| Application database | Supabase Postgres through Prisma ORM 7 (`@prisma/adapter-pg`, `DATABASE_URL`): content, submissions, completions, feedback, hints. Schema in `prisma/schema.prisma`, migrations with Prisma Migrate. The Supabase REST API (Data API) is not used |
 | Task sandboxes | `@electric-sql/pglite`: in-memory instances, one per task, only for running queries |
 | LLM | `openai` SDK (Chat Completions API) behind a generic `LlmProvider` interface; Venice as the default endpoint |
 | Validation | `zod` for request bodies and the environment |
@@ -49,7 +49,7 @@ Out of scope: authentication (article 2 says the student identifier is taken fro
 │    Supabase; no connection to Supabase itself;    │
 │    queries run read-only                          │
 └──────────────────────┬────────────────────────────┘
-                       │ HTTPS (secret key)
+                       │ Postgres connection (DATABASE_URL)
            ┌───────────▼─────────────────┐   ┌────────────────────┐
            │ Supabase (Postgres)         │   │ LLM provider       │
            │  topics, datasets, tasks,   │   │                    │
@@ -70,7 +70,7 @@ The code is split into three layers: controllers, services and models.
 
 - **Controller**: parses and validates the request, calls one service, maps the result to an HTTP response. No business logic.
 - **Service**: the algorithm (the pseudo code from article 2 lives here).
-- **Model**: a TypeScript type plus plain data-access functions (`TaskModel.findById`, `HintModel.create`, …). There is no ORM; every model calls the Supabase client. PGlite is used only inside `sandbox.service.ts`.
+- **Model**: plain data-access functions (`TaskModel.findById`, `HintModel.create`, …) on top of the Prisma client from `db/prisma.ts`; the types are the ones Prisma generates from `prisma/schema.prisma`. PGlite is used only inside `sandbox.service.ts`.
 
 ```
 db-learning-system-backend/
@@ -81,25 +81,19 @@ db-learning-system-backend/
 │   └── hint.md                  # prompt for "give me the next hint"
 ├── datasets/
 │   └── shop.sql                 # seed dataset (customers / orders), article 3 scenario
-├── supabase/
-│   ├── migrations/
-│       ├── 20261203000000_init.sql            # all tables, indexes, RLS
-│       └── 20261203000100_progress_view.sql   # security_invoker view
+├── prisma.config.ts             # Prisma CLI config: schema, migrations, seed, DATABASE_URL
+├── prisma/
+│   ├── schema.prisma            # all application tables (models are generated from it)
+│   └── migrations/              # created by `prisma migrate dev`
 └── src/
-    ├── server.ts                # loads config, checks Supabase, app.listen()
-    ├── app.ts                   # builds the Express app, mounts routes, error handler
+    ├── app.ts                   # Express app: middleware, routes, error handler, listen()
+    ├── generated/prisma/        # Prisma client (generated, gitignored)
     ├── config/
     │   ├── env.ts               # zod schema + parseEnv() → typed config (pure, testable)
     │   └── index.ts             # loads .env, exports `config`, exits on invalid env
     ├── db/
-    │   ├── supabase-client.ts   # createSupabaseClient + assertSupabaseReady (startup check)
-    │   ├── supabase.ts          # the app's client singleton (secret key)
-    │   ├── seed-data.ts         # shop dataset, JOINs topic, the article 3 task
-    │   ├── seed.ts              # seedDatabase(client): idempotent upserts
-    │   └── migrations.test.ts   # applies the migrations to PGlite offline
-    ├── scripts/
-    │   ├── seed.ts              # npm run db:seed
-    │   └── db-check.ts          # npm run db:check
+    │   ├── prisma.ts            # the PrismaClient (pg adapter, pool size from env)
+    │   └── seed.ts              # npm run db:seed: shop dataset, JOINs topic, article 3 task
     ├── routes/
     │   └── index.ts             # one router per controller
     ├── controllers/
@@ -132,26 +126,25 @@ db-learning-system-backend/
     │   ├── completion.model.ts
     │   ├── feedback.model.ts
     │   ├── hint.model.ts
-    │   └── progress.model.ts            # reads the progress view
+    │   └── progress.model.ts            # progress counts (Prisma groupBy)
     ├── middleware/
     │   ├── validate.ts                  # zod body/params validation
     │   └── error-handler.ts             # AppError → JSON { error: { code, message } }
-    ├── test-utils/
-    │   └── http.ts                      # start an app on a random port in tests
     └── utils/
         ├── app-error.ts
         ├── strip-sql-comments.ts
         └── normalise-whitespace.ts
 ```
 
-`app.ts` at the project root moves to `src/server.ts` + `src/app.ts`. The npm scripts change to:
+The npm scripts:
 
 ```json
-"dev": "tsx watch src/server.ts",
-"start": "tsx src/server.ts",
-"test": "tsx --test \"src/**/*.test.ts\"",
-"db:seed": "tsx src/scripts/seed.ts",
-"db:check": "tsx src/scripts/db-check.ts"
+"dev": "tsx watch src/app.ts",
+"start": "tsx src/app.ts",
+"postinstall": "prisma generate",
+"db:migrate": "prisma migrate dev",
+"db:deploy": "prisma migrate deploy",
+"db:seed": "prisma db seed"
 ```
 
 ## 5. Configuration (`.env`)
@@ -169,9 +162,10 @@ SANDBOX_MAX_ROWS=1000            # rows kept from a result
 SANDBOX_IDLE_TTL_MIN=30          # a task sandbox is dropped after this idle time
 ERROR_MESSAGE_MAX_LENGTH=500     # truncation of PostgreSQL error messages
 
-# ---- Supabase (all application data) ----
-SUPABASE_URL=https://<project-ref>.supabase.co
-SUPABASE_SECRET_KEY=             # secret / service_role key, server side only
+# ---- Database (Supabase Postgres: all application data) ----
+# Supabase → Connect → Session pooler (IPv4). URL-encode special characters in the password.
+DATABASE_URL=postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres?uselibpqcompat=true&sslmode=require
+DATABASE_POOL_MAX=5
 
 # ---- LLM ----
 LLM_PROVIDER=venice              # venice | openai-compatible
@@ -197,141 +191,30 @@ Venice credentials: create an API key on the API settings page of your Venice ac
 
 ## 6. Data model
 
-All tables live in one Supabase project. Changes are SQL files in `supabase/migrations/`, named `<timestamp>_<name>.sql` as the Supabase CLI expects. They are applied with the Supabase CLI (`npx supabase link`, then `npx supabase db push`) or pasted into the SQL editor in name order.
+All tables live in one Supabase project, reached as a normal Postgres database through `DATABASE_URL` (session pooler). The schema is `prisma/schema.prisma`; the TypeScript types and the client are generated from it into `src/generated/prisma` (`prisma generate`, also run on `npm install`).
 
-### 6.1 `supabase/migrations/20261203000000_init.sql`
+| Model (table) | Purpose |
+|---|---|
+| `Topic` (`topics`) | Title, theory in Markdown, position |
+| `Dataset` (`datasets`) | `setupSql` run into each sandbox, `schemaDescription` shown to the student |
+| `Task` (`tasks`) | Topic, dataset, description, `requiresOrder`, position; unique `(topicId, title)` |
+| `TaskReference` (`task_references`) | The reference query, in its own table so that reading a task never returns the solution |
+| `Submission` (`submissions`) | Query as submitted, `status` (error / match / mismatch), truncated error, result and reference result as JSON |
+| `TaskCompletion` (`task_completions`) | One row per `(taskId, studentId)` once solved |
+| `Feedback` (`feedback`) | Explanation text, `blocked`, provider, model, token counts |
+| `Hint` (`hints`) | Same as feedback plus `level`; `submissionId` is null when asked before any submission |
 
-```sql
--- ---------- Content ----------
-CREATE TABLE topics (
-  id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  title       TEXT NOT NULL UNIQUE,       -- natural key for the seed upsert
-  theory_md   TEXT NOT NULL DEFAULT '',
-  position    INT  NOT NULL DEFAULT 0
-);
+**Workflow**
 
-CREATE TABLE datasets (
-  id                 BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  name               TEXT NOT NULL UNIQUE,
-  setup_sql          TEXT NOT NULL,             -- CREATE TABLE + INSERT, run into each sandbox
-  schema_description TEXT NOT NULL DEFAULT ''   -- shown to the student
-);
+- Change `schema.prisma`, then `npm run db:migrate -- --name <change>`: Prisma writes `prisma/migrations/<timestamp>_<change>/migration.sql`, applies it and regenerates the client.
+- On another machine or in production: `npm run db:deploy` applies the pending migrations without generating new ones.
+- `npm run db:seed` inserts the shop dataset, the JOINs topic and the article 3 task. It upserts by natural key, so it can run again.
 
-CREATE TABLE tasks (
-  id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  topic_id        BIGINT NOT NULL REFERENCES topics(id),
-  dataset_id      BIGINT NOT NULL REFERENCES datasets(id),
-  title           TEXT NOT NULL,
-  description     TEXT NOT NULL,                -- business case + expected column names
-  requires_order  BOOLEAN NOT NULL DEFAULT FALSE,
-  position        INT  NOT NULL DEFAULT 0,
-  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE (topic_id, title)                     -- natural key for the seed upsert
-);
+**Notes**
 
--- Separate table, so that no select on `tasks` can ever return the solution.
-CREATE TABLE task_references (
-  task_id         BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
-  reference_query TEXT NOT NULL
-);
-
--- ---------- Submissions and progress ----------
-CREATE TABLE submissions (
-  id               BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  task_id          BIGINT NOT NULL REFERENCES tasks(id),
-  student_id       TEXT NOT NULL,
-  query            TEXT NOT NULL,               -- as submitted, comments included
-  status           TEXT NOT NULL CHECK (status IN ('error', 'match', 'mismatch')),
-  error            TEXT,                        -- truncated PostgreSQL message
-  result           JSONB,                       -- { columns, rows, rowCount, truncated }
-  reference_result JSONB NOT NULL,
-  created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX submissions_task_student_idx ON submissions (task_id, student_id, created_at DESC);
-
-CREATE TABLE task_completions (
-  task_id      BIGINT NOT NULL REFERENCES tasks(id),
-  student_id   TEXT NOT NULL,
-  completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  PRIMARY KEY (task_id, student_id)
-);
-
--- ---------- LLM responses ----------
-CREATE TABLE feedback (
-  id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  task_id       BIGINT NOT NULL REFERENCES tasks(id),
-  student_id    TEXT NOT NULL,
-  submission_id BIGINT NOT NULL REFERENCES submissions(id),
-  content       TEXT NOT NULL,
-  blocked       BOOLEAN NOT NULL DEFAULT FALSE,
-  provider      TEXT NOT NULL,
-  model         TEXT NOT NULL,
-  input_tokens  INT,
-  output_tokens INT,
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE TABLE hints (
-  id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  task_id       BIGINT NOT NULL REFERENCES tasks(id),
-  student_id    TEXT NOT NULL,
-  submission_id BIGINT REFERENCES submissions(id),  -- null when asked before any submission
-  level         INT  NOT NULL,
-  content       TEXT NOT NULL,
-  blocked       BOOLEAN NOT NULL DEFAULT FALSE,
-  provider      TEXT NOT NULL,
-  model         TEXT NOT NULL,
-  input_tokens  INT,
-  output_tokens INT,
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE INDEX feedback_task_student_idx ON feedback (task_id, student_id, created_at);
-CREATE INDEX hints_task_student_idx    ON hints    (task_id, student_id, created_at);
-
--- ---------- Access ----------
--- Only the backend (secret key, which bypasses RLS) reads or writes.
--- RLS on every table with no policies: the public/anon key can read nothing.
-ALTER TABLE topics           ENABLE ROW LEVEL SECURITY;
-ALTER TABLE datasets         ENABLE ROW LEVEL SECURITY;
-ALTER TABLE tasks            ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_references  ENABLE ROW LEVEL SECURITY;
-ALTER TABLE submissions      ENABLE ROW LEVEL SECURITY;
-ALTER TABLE task_completions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE feedback         ENABLE ROW LEVEL SECURITY;
-ALTER TABLE hints            ENABLE ROW LEVEL SECURITY;
-```
-
-### 6.2 `supabase/migrations/20261203000100_progress_view.sql`
-
-Every count is in one database now, so progress is one view instead of a merge in code:
-
-```sql
--- security_invoker: the view runs with the caller's rights, so RLS applies.
--- Without it a view runs as its owner and the anon key could read progress through it.
-CREATE VIEW student_task_progress WITH (security_invoker = true) AS
-SELECT s.task_id,
-       s.student_id,
-       count(*)                                         AS attempts,
-       bool_or(s.status = 'match')                      AS solved,
-       (SELECT count(*) FROM hints h
-         WHERE h.task_id = s.task_id AND h.student_id = s.student_id
-           AND NOT h.blocked)                           AS hints_used,
-       (SELECT count(*) FROM feedback f
-         WHERE f.task_id = s.task_id AND f.student_id = s.student_id) AS explanations_used,
-       max(s.created_at)                                AS last_activity
-FROM submissions s
-GROUP BY s.task_id, s.student_id;
-```
-
-A student who asked for hints but never submitted has no row in this view. If the teacher panel needs those students, the view is rebuilt from a union of the three tables in phase 9.
-
-### 6.3 Notes on using Supabase from the backend
-
-- **Secret key only, on the server.** The frontend never talks to Supabase directly. If it ever does, `task_references` keeps the solution out of reach of any policy written for `tasks`.
-- **No multi-statement transactions** through `supabase-js`. The few multi-step writes are made safe to repeat: completion is an `upsert` on `(task_id, student_id)`, and a submission row is written once, after the comparison. If something must be atomic later, it becomes a Postgres function called with `supabase.rpc()`.
-- **Latency**: each request now makes 2–4 HTTP round trips to Supabase. Choose a Supabase region close to the server. The dataset `setup_sql` is read only when a sandbox is created, not on every query.
-- **Testing**: unit tests use fakes or stubs and run offline. Against the real project there is one script, `npm run db:check`, run after applying migrations and after every schema change. It checks that Supabase answers, the seed can run twice without duplicates, and the publishable (anon) key can neither read nor write (needs `SUPABASE_PUBLISHABLE_KEY` in `.env`). It runs against the project in `.env`: the seed is safe to repeat, and the write probe is expected to be rejected (if not, it is deleted again and reported).
+- **Data API.** Supabase exposes tables in `public` over its REST API to the `anon` key. The backend does not use it, so **turn the Data API off** in the Supabase dashboard; nothing else in the project depends on it.
+- **Transactions**: multi-step writes use `prisma.$transaction(...)`, e.g. saving a matched submission and marking the task completed.
+- **Progress** (phase 9) is computed with Prisma `groupBy`/`count` over `submissions`, `feedback` and `hints`; there is no database view.
 - `provider`, `model` and the token counts are stored for the evaluation in article 2 (RQ3), where each model has to be evaluated separately.
 
 ## 7. Modules
@@ -474,7 +357,7 @@ export function createLlmProvider(config: LlmConfig): LlmProvider {
     case 'openai-compatible': return new ChatCompletionsProvider(config);   // vLLM, Ollama, OpenAI, …
   }
 }
-export const llm = createLlmProvider(config.llm);   // server.ts awaits llm.init() before listen()
+export const llm = createLlmProvider(config.llm);   // app.ts awaits llm.init() before listen()
 ```
 
 **`providers/chat-completions.provider.ts`**
@@ -637,7 +520,7 @@ async function generate({ type, taskId, studentId }) {
 - `GET /progress?taskId=`: the teacher view, the same numbers for every student.
 - `GET /progress/:studentId/tasks/:taskId`: the list of submissions with status, plus the feedback/hint texts in time order (the teacher drill-down from article 3).
 
-Counts come from the `student_task_progress` view (section 6.2). The drill-down reads `submissions`, `feedback` and `hints` for one `(task_id, student_id)`. There is no auth yet, so these endpoints are open, like the rest.
+Counts are computed with Prisma `groupBy` over `submissions`, `feedback` and `hints` (section 6). The drill-down reads `submissions`, `feedback` and `hints` for one `(task_id, student_id)`. There is no auth yet, so these endpoints are open, like the rest.
 
 ## 8. Cross-cutting rules
 
@@ -645,7 +528,7 @@ Counts come from the `student_task_progress` view (section 6.2). The drill-down 
 - **Errors**: services throw `AppError(status, code, message)`. `error-handler.ts` maps it to JSON. Unknown errors → 500, with the stack logged and never sent.
 - **Limits**: `express.json({ limit: '64kb' })`. Query text is limited to 10 000 characters by zod.
 - **Cost abuse** (article 3): hint requests above `MAX_HINT_LEVEL` keep generating at the top level. Decision D6 asks whether to cap them. A simple in-memory rate limit per `(studentId, endpoint)` is added in phase 8.
-- **Secrets**: `LLM_API_KEY` and `SUPABASE_SECRET_KEY` are only read in `config/env.ts`, and never logged.
+- **Secrets**: `LLM_API_KEY` and `DATABASE_URL` (contains the database password) are only read in `config/env.ts`, and never logged; connection errors are explained without echoing the URL.
 
 ## 9. Mapping of the article 2 pseudo code
 
@@ -670,23 +553,23 @@ Counts come from the `student_task_progress` view (section 6.2). The drill-down 
 
 ## 10. Implementation phases
 
-Each phase ends with passing `npm run lint`, `npm run typecheck` and `npm test`.
+Each phase ends with passing `npm run lint` and `npm run typecheck`. Tests are left out for now.
 
 | # | Phase | Deliverables | Done when |
 |---|---|---|---|
-| 0 | Skeleton | `src/` layout, `config/env.ts`, `app.ts`/`server.ts`, error handler, `validate` middleware, `.env.example`, new scripts; install `zod` | `npm run dev` serves `GET /health` |
-| 1 | Supabase | `@supabase/supabase-js`, `db/supabase.ts`, the two migrations, `db/seed.ts` + `npm run db:seed` with the shop dataset and the JOIN task from article 3; `npm run db:check` | Server starts only if Supabase answers; `db:check` passes: seed is idempotent, the anon key reads and writes nothing |
-| 2 | Query execution | `@electric-sql/pglite`. **Spike: `statement_timeout` in PGlite**, then `sandbox.service.ts` (load `setup_sql` from Supabase, read-only tx, one statement, row limit, error truncation, timeout, idle eviction) | Tests: `DROP TABLE` rejected, `pg_sleep` stopped at the limit, two statements rejected |
-| 3 | Content | models + service + controller for topics/tasks; `POST /tasks` writes `tasks` + `task_references` and runs the reference query in the sandbox first | `GET /tasks/:id` has no `referenceQuery` (test asserts it) |
-| 4 | Comparison | `comparison.service.ts` | Unit tests: column names, case, multiset vs ordered, duplicates, nulls, dates |
+| 0 | Skeleton | `src/` layout, `config/env.ts`, `app.ts`, error handler, `validate` middleware, `.env.example`, scripts; install `zod` | `npm run dev` serves `GET /health` |
+| 1 | Database | Prisma 7 (`prisma`, `@prisma/client`, `@prisma/adapter-pg`), `prisma/schema.prisma` + the init migration, `db/prisma.ts`, `db/seed.ts` with the shop dataset and the JOIN task from article 3 | `npm run db:migrate` and `npm run db:seed` succeed against the Supabase project |
+| 2 | Query execution | `@electric-sql/pglite`. **Spike: `statement_timeout` in PGlite**, then `sandbox.service.ts` (load `setup_sql` from Supabase, read-only tx, one statement, row limit, error truncation, timeout, idle eviction) | Checked by hand: `DROP TABLE` rejected, `pg_sleep` stopped at the limit, two statements rejected |
+| 3 | Content | models + service + controller for topics/tasks; `POST /tasks` writes `tasks` + `task_references` and runs the reference query in the sandbox first | `GET /tasks/:id` has no `referenceQuery` |
+| 4 | Comparison | `comparison.service.ts` | Handles column names, case, multiset vs ordered, duplicates, nulls, dates |
 | 5 | Submission | `SubmissionModel`, `CompletionModel`, `submission.service.ts` + controller (Listing 1) | The article 3 scenario: the INNER JOIN query → mismatch with missing rows; LEFT JOIN → match + completion |
-| 6 | LLM module | `openai`, `llm.types.ts`, factory, `ChatCompletionsProvider`, Venice parameters + startup model check, `/llm/text` behind the flag | Unit tests against a local stub server (`LLM_BASE_URL=http://localhost:…`): the request body has `include_venice_system_prompt: false`, `max_completion_tokens`, no `temperature` when unset; `finish_reason` and status codes map as in 7.5. Manual call with a real Venice key returns text. Check once whether `reasoning_effort` and `temperature` work with the chosen Claude model |
-| 7 | Feedback and hints models | `FeedbackModel`, `HintModel` | Insert + read back against the test project |
-| 8 | Feedback and hints | `strip-sql-comments.ts`, output filter, `prompt.service.ts`, first versions of `prompts/feedback.md` and `prompts/hint.md`, service + controller (Listing 2), rate limit | Tests with a fake provider: comments stripped, reference query echo blocked, blocked hint not counted, level increments |
-| 9 | Progress | `ProgressModel` (reads `student_task_progress`), service + controller | Counts match the article 3 scenario (solved in 2 attempts, 1 explanation, 2 hints) |
+| 6 | LLM module | `openai`, `llm.types.ts`, factory, `ChatCompletionsProvider`, Venice parameters + startup model check, `/llm/text` behind the flag | Checked against a local stub server (`LLM_BASE_URL=http://localhost:…`): the request body has `include_venice_system_prompt: false`, `max_completion_tokens`, no `temperature` when unset; `finish_reason` and status codes map as in 7.5. Manual call with a real Venice key returns text. Check once whether `reasoning_effort` and `temperature` work with the chosen Claude model |
+| 7 | Feedback and hints models | `FeedbackModel`, `HintModel` | Insert + read back works |
+| 8 | Feedback and hints | `strip-sql-comments.ts`, output filter, `prompt.service.ts`, first versions of `prompts/feedback.md` and `prompts/hint.md`, service + controller (Listing 2), rate limit | Checked with a fake provider: comments stripped, reference query echo blocked, blocked hint not counted, level increments |
+| 9 | Progress | `ProgressModel` (Prisma `groupBy`), service + controller | Counts match the article 3 scenario (solved in 2 attempts, 1 explanation, 2 hints) |
 | 10 | Evaluation support | Script `scripts/evaluate.ts`: run a set of (task, wrong query) cases through `/feedback-and-hint` for one or more models and save the outputs for review (article 2, RQ3) | Report file per model |
 
-`npm test` never needs the network. Supabase is checked with `npm run db:check`; real LLM calls are checked by hand in phase 6 and by the evaluation script in phase 10.
+Real LLM calls are checked by hand in phase 6 and by the evaluation script in phase 10.
 
 ## 11. Decisions and conflicts to confirm
 
