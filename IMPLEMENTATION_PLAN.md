@@ -128,7 +128,6 @@ db-learning-system-backend/
     │   ├── hint.model.ts
     │   └── progress.model.ts            # progress counts (Prisma groupBy)
     ├── middleware/
-    │   ├── validate.ts                  # zod body/params validation
     │   └── error-handler.ts             # AppError → JSON { error: { code, message } }
     └── utils/
         ├── app-error.ts
@@ -524,7 +523,7 @@ Counts are computed with Prisma `groupBy` over `submissions`, `feedback` and `hi
 
 ## 8. Cross-cutting rules
 
-- **Validation**: every body/params schema is a zod object in the controller file. `validate()` middleware returns `400 { error: { code: 'VALIDATION', issues } }`.
+- **Validation**: every body/params schema is a zod object in the controller file. The controller calls `schema.safeParse(req.body)` and on failure throws `new AppError(400, 'VALIDATION', 'Invalid request', z.flattenError(result.error))`, which the error handler turns into `400 { error: { code: 'VALIDATION', message, details } }`.
 - **Errors**: services throw `AppError(status, code, message)`. `error-handler.ts` maps it to JSON. Unknown errors → 500, with the stack logged and never sent.
 - **Limits**: `express.json({ limit: '64kb' })`. Query text is limited to 10 000 characters by zod.
 - **Cost abuse** (article 3): hint requests above `MAX_HINT_LEVEL` keep generating at the top level. Decision D6 asks whether to cap them. A simple in-memory rate limit per `(studentId, endpoint)` is added in phase 8.
@@ -557,8 +556,8 @@ Each phase ends with passing `npm run lint` and `npm run typecheck`. Tests are l
 
 | # | Phase | Deliverables | Done when |
 |---|---|---|---|
-| 0 | Skeleton | `src/` layout, `config/env.ts`, `app.ts`, error handler, `validate` middleware, `.env.example`, scripts; install `zod` | `npm run dev` serves `GET /health` |
-| 1 | Database | Prisma 7 (`prisma`, `@prisma/client`, `@prisma/adapter-pg`), `prisma/schema.prisma` + the init migration, `db/prisma.ts`, `db/seed.ts` with the shop dataset and the JOIN task from article 3 | `npm run db:migrate` and `npm run db:seed` succeed against the Supabase project |
+| 0 | Skeleton | `src/` layout, `config/env.ts`, `app.ts`, error handler, `.env.example`, scripts; install `zod` | `npm run dev` serves `GET /health` |
+| 1 | Database | Prisma 7 (`prisma`, `@prisma/client`, `@prisma/adapter-pg`), `prisma/schema.prisma` + the init migration, `db/prisma.ts`, `db/seed.ts` with the shop dataset and the JOIN task from article 3 | `npm run db:deploy` and `npm run db:seed` succeed against the Supabase project |
 | 2 | Query execution | `@electric-sql/pglite`. **Spike: `statement_timeout` in PGlite**, then `sandbox.service.ts` (load `setup_sql` from Supabase, read-only tx, one statement, row limit, error truncation, timeout, idle eviction) | Checked by hand: `DROP TABLE` rejected, `pg_sleep` stopped at the limit, two statements rejected |
 | 3 | Content | models + service + controller for topics/tasks; `POST /tasks` writes `tasks` + `task_references` and runs the reference query in the sandbox first | `GET /tasks/:id` has no `referenceQuery` |
 | 4 | Comparison | `comparison.service.ts` | Handles column names, case, multiset vs ordered, duplicates, nulls, dates |

@@ -1,6 +1,4 @@
-// npm run db:seed (also run by `prisma migrate reset`).
-// Inserts the shop dataset, the JOINs topic and the task from the usage scenario of
-// article 3. Upserts by natural key, so running it again creates no duplicates.
+// Used to populate the database with default data until there is a proper process.
 import { readFileSync } from 'node:fs';
 import { prisma } from './prisma.ts';
 

@@ -7,5 +7,4 @@ const adapter = new PrismaPg({
   max: config.database.poolMax,
 });
 
-/** The application's database client (Supabase Postgres). */
 export const prisma = new PrismaClient({ adapter });
