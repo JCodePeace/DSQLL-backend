@@ -1,4 +1,4 @@
--- Online shop dataset (article 3, usage scenario).
+-- Online shop dataset.
 -- Some customers have no orders, so an INNER JOIN gives a different result than a LEFT JOIN.
 
 CREATE TABLE customers (
