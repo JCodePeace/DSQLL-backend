@@ -105,7 +105,12 @@ db-learning-system-backend/
     │   └── progress.controller.ts
     ├── services/
     │   ├── content.service.ts
-    │   ├── sandbox.service.ts           # query execution on task PGlite instances
+    │   ├── sandbox/
+    │   │   ├── sandbox.service.ts       # run query: executeQuery / executeOnDataset, queue per sandbox
+    │   │   ├── sandbox.store.ts         # sandbox per task (plain record), idle sweeper every minute
+    │   │   ├── sandbox.thread.ts        # worker creation: startWorker / queryWorker (events.once)
+    │   │   ├── sandbox.worker.ts        # code inside the thread: PGlite + read-only query run
+    │   │   └── sandbox.types.ts         # ExecutedQuery + worker messages (types only)
     │   ├── comparison.service.ts        # result comparison
     │   ├── submission.service.ts        # Listing 1
     │   ├── feedback-hint.service.ts     # Listing 2
@@ -120,7 +125,7 @@ db-learning-system-backend/
     │           └── venice.ts                      # VENICE_PARAMETERS + GET /models check
     ├── models/                          # all Supabase
     │   ├── topic.model.ts
-    │   ├── dataset.model.ts
+    │   ├── dataset.model.ts             # setup SQL of a task's dataset (for the sandbox)
     │   ├── task.model.ts                # tasks + task_references
     │   ├── submission.model.ts
     │   ├── completion.model.ts
@@ -158,7 +163,7 @@ NODE_ENV=development
 # ---- Sandbox limits (PGlite) ----
 SANDBOX_TIMEOUT_MS=3000          # max run time of one query
 SANDBOX_MAX_ROWS=1000            # rows kept from a result
-SANDBOX_IDLE_TTL_MIN=30          # a task sandbox is dropped after this idle time
+SANDBOX_IDLE_TTL_MIN=15          # idle sandboxes are dropped by a sweep every minute
 ERROR_MESSAGE_MAX_LENGTH=500     # truncation of PostgreSQL error messages
 
 # ---- Database (Supabase Postgres: all application data) ----
@@ -227,24 +232,26 @@ All tables live in one Supabase project, reached as a normal Postgres database t
 
 **Rule:** `TaskModel` has two read functions: `findPublicById` (reads `tasks` only) and `getReferenceQuery` (reads `task_references`). Only the submission and feedback services call `getReferenceQuery`. Controllers never get the full row, so the reference query cannot end up in a response by accident.
 
-### 7.2 Query execution: `sandbox.service.ts`
+### 7.2 Query execution: `services/sandbox/`
 
 ```ts
 type ExecutedQuery =
   | { isError: false; columns: string[]; rows: unknown[][]; rowCount: number; truncated: boolean }
-  | { isError: true; error: string };
+  | { isError: true; error: string; position?: number };
 
-executeQuery(taskId: number, sql: string): Promise<ExecutedQuery>
+executeQuery(taskId: number, sql: string): Promise<ExecutedQuery>      // shared task sandbox; 404 if no task
+executeOnDataset(setupSql: string, sql: string): Promise<ExecutedQuery> // one-off sandbox (POST /tasks)
 ```
 
-- **One in-memory PGlite instance per task**, created from `datasets.setup_sql` (read from Supabase) the first time it is needed and dropped after `SANDBOX_IDLE_TTL_MIN` of inactivity. Every query runs read-only and is rolled back, so the data never changes. One instance can therefore be shared by all students of a task (see decision D8).
-- Each query runs as `BEGIN READ ONLY` → query → `ROLLBACK`. In a read-only transaction PostgreSQL rejects `INSERT/UPDATE/DELETE` and all `CREATE/ALTER/DROP`.
+- **One in-memory PGlite instance per task, in its own `worker_thread`**, created from `datasets.setup_sql` (read from Supabase) the first time it is needed. A sweeper runs every minute and drops sandboxes idle longer than `SANDBOX_IDLE_TTL_MIN` (default 15). Per-student instances were considered and rejected for now: one PGlite worker takes about 230 MB. Every query runs read-only and is rolled back, so the data never changes. One instance can therefore be shared by all students of a task (see decision D8).
+- Each query runs as `BEGIN READ ONLY` → query → `ROLLBACK; DEALLOCATE ALL`. In a read-only transaction PostgreSQL rejects `INSERT/UPDATE/DELETE` and all `CREATE/ALTER/DROP`; `ROLLBACK` undoes temporary tables and `SET`. `PREPARE` is not transactional, so `DEALLOCATE ALL` clears it. A student `COMMIT` only ends the transaction early.
 - `pg.query()` uses the extended protocol, which accepts one statement only, so `SELECT 1; DROP TABLE x` fails. A trailing `;` is trimmed first.
 - Rows are requested in array mode (`rowMode: 'array'`). Then duplicate column names do not overwrite each other, and the column order is kept for display.
-- At most `SANDBOX_MAX_ROWS` rows are kept, with `truncated: true` when rows were cut.
-- Error messages are cut to `ERROR_MESSAGE_MAX_LENGTH` (article 3). The error `position` is kept if PGlite provides it.
-- **Time limit**: PGlite runs PostgreSQL as WebAssembly in the same thread. The first step of this phase is a spike to check whether `SET LOCAL statement_timeout` works there. If it does not, each task sandbox runs in a `worker_thread`, and the main thread terminates the worker after `SANDBOX_TIMEOUT_MS` and creates a new one. Without a limit, one `SELECT pg_sleep(1e6)` blocks the server.
-- PGlite has a single connection, so queries on one sandbox run one at a time (a small async queue per sandbox).
+- **Values are JSON-safe**, so a result can go to the browser, into Prisma `Json` and through `JSON.stringify` unchanged: `date`/`time`/`timestamp(tz)`/`interval`/`bytea` keep the PostgreSQL text form (`2025-02-01`, `\x…`); `int8` is a number when exact, otherwise a string; `numeric` is a string (`'450.00'`); `NaN`/`Infinity` are strings; json and arrays are converted recursively.
+- At most `SANDBOX_MAX_ROWS` rows are kept, with `truncated: true` when rows were cut; `rowCount` is the full count.
+- Error messages are cut to `ERROR_MESSAGE_MAX_LENGTH` (article 3). PostgreSQL's `HINT` is appended as in psql (`column c.nme does not exist\nHINT: Perhaps you meant …`), and the error `position` is kept.
+- **Time limit** (spike result, D11): `statement_timeout` has no effect in PGlite, and a long query blocks the thread that runs it (`pg_sleep(5)` with a 1 s limit ran 5 s with the event loop frozen). So each sandbox is a worker thread; the main thread terminates it after `SANDBOX_TIMEOUT_MS`, returns `canceling statement due to statement timeout (limit: … ms)` as a normal query error, and starts a replacement right away so the next attempt does not wait for setup (~1 s). The worker JS heap is capped at 256 MB; a worker that dies mid-query is reported as an out-of-memory query error.
+- PGlite has a single connection, so queries on one sandbox run one at a time (an async queue per sandbox). The time limit counts from the start of the query, not from when it was queued or while the worker starts. Because a worker gets one query at a time, its next message is always the answer: `queryWorker` waits with `events.once(worker, 'message', { signal: AbortSignal.timeout(ms) })`, with no request ids or manual listeners.
 
 ### 7.3 Result comparison: `comparison.service.ts`
 
@@ -265,7 +272,7 @@ Rules from article 3:
 
 1. Columns are matched **by name, case-sensitive**. Column order is not compared. Different column sets mean a mismatch, and the rows are not compared.
 2. The student's rows are rearranged into the column order of the reference.
-3. Without `requires_order`: rows are compared as multisets, so duplicates count. Each row is turned into a stable key (`JSON.stringify` after normalising `Date` → ISO string, `bigint` → string, `Uint8Array` → hex).
+3. Without `requires_order`: rows are compared as multisets, so duplicates count. Each row is turned into a stable key with `JSON.stringify` (the sandbox already returns JSON-safe values, see 7.2).
 4. With `requires_order`: rows are compared position by position. If the multisets are equal but the order differs, `orderMismatch = true`.
 5. If either result is `truncated`, the comparison is a mismatch unless both are truncated at the same rows. This is an edge case; tasks should not return more than `SANDBOX_MAX_ROWS` rows.
 
@@ -581,7 +588,7 @@ Real LLM calls are checked by hand in phase 6 and by the evaluation script in ph
 | D5 | Blocked responses | Stored with `blocked = true`, but they do not count as hints and are never shown. | Listing 2 says a blocked hint "is not stored". The plan keeps it out of the hint sequence but keeps the record for the evaluation. Alternative: do not store it at all. |
 | D6 | Hints after the last level | Keep generating at `MAX_HINT_LEVEL`. | It could also return "no more hints" to cap cost. Article 2 does not say. |
 | D7 | Hint before any submission | Allowed; query/result placeholders say "no submission yet". Feedback without a submission → 409. | Article 3: the hint button is "available at any point". Listing 2 always reads the last submission. |
-| D8 | Sandbox lifetime | One shared in-memory instance per task, read-only, dropped after 30 min idle. | Article 3 talks about an instance per student flow, reset when the task is completed. Because every query is read-only and rolled back, a shared instance behaves the same for less memory. |
+| D8 | Sandbox lifetime | One shared in-memory instance per task, read-only, dropped after 15 min idle. | Article 3 talks about an instance per student flow, reset when the task is completed. Because every query is read-only and rolled back, a shared instance behaves the same for less memory. |
 | D9 | `/llm/text` | Off unless `ENABLE_LLM_TEXT_ENDPOINT=true`. | Article 2 lists the endpoint, but open to students it is a free-text chat with the model, which DR1 rules out. |
 | D10 | Venice system prompt and privacy | `include_venice_system_prompt: false` is hard-coded. Claude on Venice runs in `anonymized` mode. | Without the flag the published prompt would not be the whole prompt (DR1). Prompts go through Venice to the model provider; Venice says it does not store prompt or response content. A `private` (open-weight) model gives zero retention, which may suit the article 3 privacy discussion better. |
-| D11 | Query time limit | Depends on the phase 2 spike (`statement_timeout` vs. worker thread). | If PGlite ignores `statement_timeout`, the worker-thread version adds complexity to phase 2. |
+| D11 | Query time limit | **Resolved in phase 2**: worker thread per task sandbox, terminated at the limit. | The spike showed PGlite ignores `statement_timeout` and blocks the calling thread for the whole query. |

@@ -3,7 +3,9 @@ import { loadEnvFile } from 'node:process';
 import { defineConfig } from 'prisma/config';
 
 // The Prisma CLI does not read .env by itself.
-if (existsSync('.env')) loadEnvFile('.env');
+if (existsSync('.env')) {
+  loadEnvFile('.env');
+}
 
 export default defineConfig({
   schema: 'prisma/schema.prisma',

@@ -25,7 +25,9 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, _ne
   if (error instanceof AppError) {
     status = error.status;
     body = { error: { code: error.code, message: error.message } };
-    if (error.details !== undefined) body.error.details = error.details;
+    if (error.details !== undefined) {
+      body.error.details = error.details;
+    }
   } else if (isBodyParserError(error) && error.type === 'entity.parse.failed') {
     status = 400;
     body = { error: { code: 'INVALID_JSON', message: 'Request body is not valid JSON' } };

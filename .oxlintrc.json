@@ -11,6 +11,10 @@
     "correctness": "error",
     "suspicious": "warn"
   },
+  "rules": {
+    "curly": ["error", "all"],
+    "unicorn/require-post-message-target-origin": "off"
+  },
   "env": {
     "node": true,
     "es2024": true
