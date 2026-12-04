@@ -136,6 +136,7 @@ db-learning-system-backend/
     │   └── error-handler.ts             # AppError → JSON { error: { code, message } }
     └── utils/
         ├── app-error.ts
+        ├── parse-request.ts             # zod safeParse -> 400 VALIDATION
         ├── strip-sql-comments.ts
         └── normalise-whitespace.ts
 ```
@@ -225,10 +226,10 @@ All tables live in one Supabase project, reached as a normal Postgres database t
 
 ### 7.1 Content
 
-- `GET /topics`: list of topics with `theory_md`.
-- `GET /tasks?topicId=`: list of tasks (id, title, position, topic).
-- `GET /tasks/:id`: `{ id, title, description, schemaDescription, requiresOrder }`.
-- `POST /tasks` (teacher form): `{ topicId, datasetId, title, description, referenceQuery, requiresOrder }`. Before saving, the service runs `referenceQuery` in the sandbox and rejects the task if it fails.
+- `GET /topics`: `[{ id, title, theoryMd, position }]`, ordered by position.
+- `GET /tasks?topicId=`: `[{ id, topicId, title, position }]`; `topicId` is optional.
+- `GET /tasks/:id`: `{ id, title, description, schemaDescription, requiresOrder }`; 404 `TASK_NOT_FOUND`.
+- `POST /tasks` (teacher form): `{ topicId, datasetId, title, description, referenceQuery, requiresOrder? }` returns 201 `{ task, referenceResult: { columns, rows, rowCount } }`. Before saving, the service runs `referenceQuery` in a one-off sandbox (`executeOnDataset`) and rejects the task with 400 `INVALID_REFERENCE_QUERY` if it fails, returns no columns, or returns more than `SANDBOX_MAX_ROWS` rows. Unknown topic or dataset: 400 `TOPIC_NOT_FOUND` / `DATASET_NOT_FOUND`; a duplicate title in the topic: 409 `TASK_EXISTS`.
 
 **Rule:** `TaskModel` has two read functions: `findPublicById` (reads `tasks` only) and `getReferenceQuery` (reads `task_references`). Only the submission and feedback services call `getReferenceQuery`. Controllers never get the full row, so the reference query cannot end up in a response by accident.
 
@@ -530,7 +531,7 @@ Counts are computed with Prisma `groupBy` over `submissions`, `feedback` and `hi
 
 ## 8. Cross-cutting rules
 
-- **Validation**: every body/params schema is a zod object in the controller file. The controller calls `schema.safeParse(req.body)` and on failure throws `new AppError(400, 'VALIDATION', 'Invalid request', z.flattenError(result.error))`, which the error handler turns into `400 { error: { code: 'VALIDATION', message, details } }`.
+- **Validation**: every body/params/query schema is a zod object in the controller file. The controller calls `parseRequest(schema, req.body)` (`utils/parse-request.ts`: `safeParse`, and on failure `new AppError(400, 'VALIDATION', 'Invalid request', z.flattenError(result.error))`), which the error handler turns into `400 { error: { code: 'VALIDATION', message, details } }`.
 - **Errors**: services throw `AppError(status, code, message)`. `error-handler.ts` maps it to JSON. Unknown errors → 500, with the stack logged and never sent.
 - **Limits**: `express.json({ limit: '64kb' })`. Query text is limited to 10 000 characters by zod.
 - **Cost abuse** (article 3): hint requests above `MAX_HINT_LEVEL` keep generating at the top level. Decision D6 asks whether to cap them. A simple in-memory rate limit per `(studentId, endpoint)` is added in phase 8.

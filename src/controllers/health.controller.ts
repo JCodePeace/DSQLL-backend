@@ -1,5 +1,5 @@
-import type { RequestHandler } from 'express';
+import type { Request, Response } from 'express';
 
-export const getHealth: RequestHandler = (_req, res) => {
+export function getHealth(_req: Request, res: Response): void {
   res.json({ status: 'ok', uptimeSeconds: Math.round(process.uptime()) });
-};
+}
