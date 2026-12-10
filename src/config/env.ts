@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+const VENICE_BASE_URL = 'https://api.venice.ai/api/v1';
+
 /**
  * Environment schema. Each later phase adds its own group (Supabase, sandbox, LLM, ...).
  * This module has no side effects so it can be imported by tests.
@@ -17,9 +20,23 @@ export const envSchema = z.object({
   SANDBOX_MAX_ROWS: z.coerce.number().int().min(1).max(100_000).default(1000),
   SANDBOX_IDLE_TTL_MIN: z.coerce.number().int().min(1).default(15),
   ERROR_MESSAGE_MAX_LENGTH: z.coerce.number().int().min(50).max(10_000).default(500),
+
+  // ---- LLM ----
+  LLM_PROVIDER: z.enum(['venice', 'openai-compatible']).default('venice'),
+  LLM_API_KEY: z.string().min(1),
+  LLM_BASE_URL: z.url({ protocol: /^https?$/ }).optional(),
+  LLM_MODEL: z.string().min(1),
+  LLM_MAX_COMPLETION_TOKENS: z.coerce.number().int().min(1).default(16_000),
+  LLM_REASONING_EFFORT: z.enum(REASONING_EFFORTS).optional(),
+  LLM_TEMPERATURE: z.coerce.number().min(0).max(2).optional(),
+  LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).default(60_000),
+  LLM_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(2),
+  ENABLE_LLM_TEXT_ENDPOINT: z.stringbool().default(false),
 });
 
 export type Env = z.infer<typeof envSchema>;
+
+export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
 export interface Config {
   nodeEnv: Env['NODE_ENV'];
@@ -27,6 +44,18 @@ export interface Config {
   port: number;
   database: { url: string; poolMax: number };
   sandbox: { timeoutMs: number; maxRows: number; idleTtlMs: number; errorMessageMaxLength: number };
+  llm: {
+    provider: Env['LLM_PROVIDER'];
+    apiKey: string;
+    baseUrl: string;
+    model: string;
+    maxCompletionTokens: number;
+    reasoningEffort?: ReasoningEffort;
+    temperature?: number;
+    timeoutMs: number;
+    maxRetries: number;
+  };
+  enableLlmTextEndpoint: boolean;
 }
 
 export class EnvValidationError extends Error {
@@ -54,6 +83,10 @@ export function parseEnv(source: Record<string, string | undefined>): Config {
   }
 
   const env = result.data;
+  if (env.LLM_PROVIDER === 'openai-compatible' && !env.LLM_BASE_URL) {
+    throw new EnvValidationError(['LLM_BASE_URL: required when LLM_PROVIDER is openai-compatible']);
+  }
+
   return {
     nodeEnv: env.NODE_ENV,
     isProduction: env.NODE_ENV === 'production',
@@ -65,5 +98,17 @@ export function parseEnv(source: Record<string, string | undefined>): Config {
       idleTtlMs: env.SANDBOX_IDLE_TTL_MIN * 60_000,
       errorMessageMaxLength: env.ERROR_MESSAGE_MAX_LENGTH,
     },
+    llm: {
+      provider: env.LLM_PROVIDER,
+      apiKey: env.LLM_API_KEY,
+      baseUrl: env.LLM_BASE_URL ?? VENICE_BASE_URL,
+      model: env.LLM_MODEL,
+      maxCompletionTokens: env.LLM_MAX_COMPLETION_TOKENS,
+      reasoningEffort: env.LLM_REASONING_EFFORT,
+      temperature: env.LLM_TEMPERATURE,
+      timeoutMs: env.LLM_TIMEOUT_MS,
+      maxRetries: env.LLM_MAX_RETRIES,
+    },
+    enableLlmTextEndpoint: env.ENABLE_LLM_TEXT_ENDPOINT,
   };
 }

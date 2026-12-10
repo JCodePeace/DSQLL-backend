@@ -2,6 +2,14 @@ import express from 'express';
 import { config } from './config/index.ts';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.ts';
 import { createRouter } from './routes/index.ts';
+import { llm } from './services/llm/llm.service.ts';
+
+try {
+  await llm.init();
+} catch (error) {
+  console.error('LLM startup check failed:', error instanceof Error ? error.message : error);
+  process.exit(1);
+}
 
 const app = express();
 

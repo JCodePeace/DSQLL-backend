@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import { config } from '../config/index.ts';
 import * as content from '../controllers/content.controller.ts';
 import { getHealth } from '../controllers/health.controller.ts';
+import { generateText } from '../controllers/llm.controller.ts';
 import { createSubmission } from '../controllers/submission.controller.ts';
 
 export function createRouter(): Router {
@@ -14,6 +16,10 @@ export function createRouter(): Router {
   router.post('/tasks', content.createTask);
 
   router.post('/submission', createSubmission);
+
+  if (config.enableLlmTextEndpoint) {
+    router.post('/llm/text', generateText);
+  }
 
   return router;
 }
