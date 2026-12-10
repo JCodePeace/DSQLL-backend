@@ -4,7 +4,7 @@ import { queryWorker } from './sandbox.thread.ts';
 import { getTaskSandbox, newSandbox, prepareWorker, stopWorker, type Sandbox } from './sandbox.store.ts';
 import type { ExecutedQuery } from './sandbox.types.ts';
 
-export type { ExecutedQuery } from './sandbox.types.ts';
+export type { ExecutedQuery, ResultTable } from './sandbox.types.ts';
 export { disposeAllSandboxes } from './sandbox.store.ts';
 
 // Runs fn after the sandbox's previous query, since PGlite has a single connection.

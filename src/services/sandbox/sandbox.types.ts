@@ -1,9 +1,14 @@
 // Types shared by the sandbox service and worker. Types only: the worker loads it via type stripping.
 
-// Values are JSON-safe (see toJsonSafe in the worker).
-export type ExecutedQuery =
-  | { isError: false; columns: string[]; rows: unknown[][]; rowCount: number; truncated: boolean }
-  | { isError: true; error: string; position?: number };
+// A query result. Values are JSON-safe (see toJsonSafe in the worker).
+export interface ResultTable {
+  columns: string[];
+  rows: unknown[][];
+  rowCount: number;
+  truncated: boolean;
+}
+
+export type ExecutedQuery = ({ isError: false } & ResultTable) | { isError: true; error: string; position?: number };
 
 // Passed to the worker as workerData.
 export interface WorkerSetup {

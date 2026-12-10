@@ -53,6 +53,11 @@ export const TaskModel = {
     return row ? toPublicTask(row) : null;
   },
 
+  // Fields needed to grade a submission.
+  findInternalById(id: number): Promise<{ id: number; requiresOrder: boolean } | null> {
+    return prisma.task.findUnique({ where: { id }, select: { id: true, requiresOrder: true } });
+  },
+
   // Only for the submission and feedback services; must never reach a response.
   async getReferenceQuery(taskId: number): Promise<string | null> {
     const reference = await prisma.taskReference.findUnique({ where: { taskId } });

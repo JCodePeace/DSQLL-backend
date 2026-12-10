@@ -1,11 +1,5 @@
 // Result comparison: columns by name, rows as multisets, or in order when the task requires it.
-
-export interface ResultTable {
-  columns: string[];
-  rows: unknown[][];
-  rowCount: number;
-  truncated: boolean;
-}
+import type { ResultTable } from './sandbox/sandbox.types.ts';
 
 export interface ComparisonResult {
   isMatched: boolean;
