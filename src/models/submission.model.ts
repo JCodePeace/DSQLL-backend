@@ -18,7 +18,33 @@ function toJson(table: ResultTable): Prisma.InputJsonObject {
   return { columns, rows: rows as Prisma.InputJsonArray, rowCount, truncated };
 }
 
+export interface LastSubmission {
+  id: number;
+  query: string;
+  status: SubmissionStatus;
+  error: string | null;
+  result: ResultTable | null;
+  referenceResult: ResultTable;
+}
+
 export const SubmissionModel = {
+  async findLast(taskId: number, studentId: string): Promise<LastSubmission | null> {
+    const row = await prisma.submission.findFirst({
+      where: { taskId, studentId },
+      select: { id: true, query: true, status: true, error: true, result: true, referenceResult: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!row) {
+      return null;
+    }
+    // Stored by create() below, so the JSON has the ResultTable shape.
+    return {
+      ...row,
+      result: row.result as ResultTable | null,
+      referenceResult: row.referenceResult as unknown as ResultTable,
+    };
+  },
+
   // Not awaited here, so it can run inside prisma.$transaction([...]).
   create({ result, referenceResult, ...submission }: NewSubmission) {
     return prisma.submission.create({

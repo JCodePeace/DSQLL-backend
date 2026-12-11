@@ -32,6 +32,10 @@ export const envSchema = z.object({
   LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).default(60_000),
   LLM_MAX_RETRIES: z.coerce.number().int().min(0).max(10).default(2),
   ENABLE_LLM_TEXT_ENDPOINT: z.stringbool().default(false),
+
+  // ---- Feedback and hints ----
+  MAX_HINT_LEVEL: z.coerce.number().int().min(1).max(10).default(4),
+  FEEDBACK_HINT_RATE_LIMIT_PER_MIN: z.coerce.number().int().min(1).default(5),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -56,6 +60,7 @@ export interface Config {
     maxRetries: number;
   };
   enableLlmTextEndpoint: boolean;
+  feedbackHint: { maxHintLevel: number; rateLimitPerMin: number };
 }
 
 export class EnvValidationError extends Error {
@@ -110,5 +115,9 @@ export function parseEnv(source: Record<string, string | undefined>): Config {
       maxRetries: env.LLM_MAX_RETRIES,
     },
     enableLlmTextEndpoint: env.ENABLE_LLM_TEXT_ENDPOINT,
+    feedbackHint: {
+      maxHintLevel: env.MAX_HINT_LEVEL,
+      rateLimitPerMin: env.FEEDBACK_HINT_RATE_LIMIT_PER_MIN,
+    },
   };
 }
