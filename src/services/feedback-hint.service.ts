@@ -7,6 +7,7 @@ import { TaskModel } from '../models/task.model.ts';
 import { AppError } from '../utils/app-error.ts';
 import { stripSqlComments } from '../utils/strip-sql-comments.ts';
 import { llm } from './llm/llm.service.ts';
+import type { LlmProvider } from './llm/llm.types.ts';
 import { BLOCKED_RESPONSE_MESSAGE, containsSolution } from './output-filter.service.ts';
 import { fillPrompt, getPrompt, type PromptType, type PromptValues } from './prompt.service.ts';
 import type { ResultTable } from './sandbox/sandbox.types.ts';
@@ -80,11 +81,11 @@ function promptValues(
   };
 }
 
-export async function generateFeedbackOrHint({
-  type,
-  taskId,
-  studentId,
-}: FeedbackHintInput): Promise<FeedbackHintResponse> {
+// The provider is a parameter so that the evaluation can compare models in one run.
+export async function generateFeedbackOrHint(
+  { type, taskId, studentId }: FeedbackHintInput,
+  provider: LlmProvider = llm,
+): Promise<FeedbackHintResponse> {
   const task = await TaskModel.findPublicById(taskId);
   if (!task) {
     throw new AppError(404, 'TASK_NOT_FOUND', `Task ${taskId} does not exist`);
@@ -98,7 +99,7 @@ export async function generateFeedbackOrHint({
   const hintLevel = Math.min(previousHints.length + 1, config.feedbackHint.maxHintLevel);
 
   const prompt = fillPrompt(getPrompt(type), promptValues(task.description, last, previousHints, hintLevel));
-  const response = await llm.generate(prompt);
+  const response = await provider.generate(prompt);
   if (response.finish === 'refusal') {
     return { type, content: REFUSAL_MESSAGE, blocked: true };
   }

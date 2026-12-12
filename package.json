@@ -15,7 +15,8 @@
     "postinstall": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
-    "db:seed": "prisma db seed"
+    "db:seed": "prisma db seed",
+    "evaluate": "tsx src/scripts/evaluate.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",
